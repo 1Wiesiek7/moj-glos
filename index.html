@@ -1,0 +1,587 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0a2540">
+<title>Mój głos – telefon</title>
+<!--
+  11L - GŁOS FLOW (telefon) - wersja 0.1.3, 2026-12-16 (historia zmian: TELEFON_CHANGELOG.txt)
+  ---------------------------------------------------
+  Do czego służy: mówię do telefonu moim obecnym głosem, a telefon
+  odpowiada tymi samymi słowami moim głosem PVC z ElevenLabs
+  ("Wes PVC Głos"). Telefonowy odpowiednik programu V_Voice.py
+  (C:\PerDesk\09_VOICE), te same dwa kroki ElevenLabs:
+    1) Mowa na tekst  (Speech to Text,  POST /v1/speech-to-text)
+    2) Tekst na mowę  (Text to Speech,  POST /v1/text-to-speech/{voice_id})
+
+  Dwa tryby:
+    - "Automat"  - po jednym naciśnięciu Start program sam słucha
+                   mikrofonu, sam wykrywa początek i koniec wypowiedzi
+                   (chwila ciszy) i sam odpowiada głosem PVC. Bez dotykania.
+    - "Przycisk" - naciskam "Mów", mówię, naciskam "Koniec".
+
+  Klucz API: NIE jest zapisany w tym pliku. Wkleja się go raz, na samym
+  telefonie, w Ustawieniach - zostaje tylko w pamięci przeglądarki tego
+  telefonu (localStorage) i jest wysyłany wyłącznie do api.elevenlabs.io.
+  ElevenLabs zaleca nie trzymać klucza w przeglądarce - dlatego do
+  telefonu najlepiej użyć OSOBNEGO klucza, z ograniczeniem tylko do
+  Speech to Text i Text to Speech (i z limitem kredytów), który w razie
+  utraty telefonu wyłącza się jednym kliknięciem na stronie ElevenLabs.
+
+  Ten plik musi być otwarty przez https:// (np. GitHub Pages) - przeglądarka
+  nie da dostępu do mikrofonu stronie otwartej wprost z pliku.
+
+  Zwykły HTML + JavaScript, bez żadnych bibliotek z zewnątrz - może go
+  przejąć każdy programista albo inny model AI.
+-->
+<style>
+:root{
+  color-scheme:light dark;
+  --bg:#0a2540; --panel:#123660; --ink:#ffffff; --soft:#b8d3ea;
+  --sky:#8fd3ff; --accent:#ff5c8a; --ok:#7ee0a8; --warn:#ffd36e; --err:#ff8a8a;
+  --line:rgba(255,255,255,.16);
+}
+@media (prefers-color-scheme: light){
+  :root:not([data-theme="dark"]){
+    --bg:#f3f8fc; --panel:#ffffff; --ink:#0a2540; --soft:#3d5a78;
+    --sky:#0b6bb3; --accent:#d6245a; --ok:#137a43; --warn:#8a5a00; --err:#b3261e;
+    --line:rgba(10,37,64,.16);
+  }
+}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{
+  background:var(--bg); color:var(--ink);
+  font:18px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  overflow-x:clip;
+  padding:env(safe-area-inset-top,0px) max(16px,env(safe-area-inset-right,0px)) calc(24px + env(safe-area-inset-bottom,0px)) max(16px,env(safe-area-inset-left,0px));
+}
+main{max-width:640px;margin:0 auto}
+header{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:14px 0 6px}
+h1{font-size:30px;line-height:1.1;margin:0;font-weight:700}
+.ver{font-size:13px;color:var(--soft)}
+button{font:inherit;color:inherit;cursor:pointer;border-radius:14px;border:2px solid var(--line);background:var(--panel);min-height:48px;padding:8px 14px}
+button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+button:disabled{opacity:.45;cursor:default}
+.modes{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 4px}
+.modes button{font-weight:600;font-size:17px}
+.modes button[aria-pressed="true"]{background:var(--sky);color:#0a2540;border-color:var(--sky)}
+.modehint{font-size:15px;color:var(--soft);margin:4px 2px 0;min-height:1.5em}
+.stage{display:flex;flex-direction:column;align-items:center;gap:14px;padding:22px 0 10px}
+#big{
+  width:min(62vw,230px);height:min(62vw,230px);border-radius:50%;
+  font-size:34px;font-weight:800;letter-spacing:.5px;
+  background:var(--accent);color:#fff;border:none;
+  box-shadow:0 10px 0 rgba(0,0,0,.25),0 0 0 0 rgba(255,92,138,.6);
+  transition:transform .08s;
+}
+#big:active{transform:translateY(4px)}
+#big.on{background:#c8304f;animation:pulse 1.6s infinite}
+#big.idle{background:var(--sky);color:#0a2540}
+@keyframes pulse{0%{box-shadow:0 10px 0 rgba(0,0,0,.25),0 0 0 0 rgba(255,92,138,.55)}70%{box-shadow:0 10px 0 rgba(0,0,0,.25),0 0 0 26px rgba(255,92,138,0)}100%{box-shadow:0 10px 0 rgba(0,0,0,.25),0 0 0 0 rgba(255,92,138,0)}}
+@media (prefers-reduced-motion: reduce){#big.on{animation:none}}
+#status{font-size:24px;font-weight:700;text-align:center;min-height:1.5em}
+#status.err{color:var(--err)} #status.ok{color:var(--ok)} #status.warn{color:var(--warn)}
+.meter{width:min(80vw,320px);height:12px;border-radius:6px;background:var(--line);overflow:hidden}
+.meter i{display:block;height:100%;width:0;background:var(--ok);transition:width .08s}
+.meter.speech i{background:var(--accent)}
+.meter{position:relative}
+.meter b{position:absolute;top:0;bottom:0;width:3px;background:var(--warn);left:0;display:none}
+#diag{font-size:14px;color:var(--soft);text-align:center;min-height:1.3em;max-width:90vw}
+#last{
+  background:var(--panel);border:2px solid var(--line);border-radius:18px;
+  padding:16px 18px;font-size:26px;line-height:1.35;font-weight:600;min-height:3.2em;margin:8px 0 6px;
+}
+#last.empty{color:var(--soft);font-weight:400;font-size:18px}
+h2{font-size:20px;margin:26px 0 8px}
+.write textarea{width:100%;min-height:96px;font:inherit;font-size:20px;padding:12px;border-radius:14px;border:2px solid var(--line);background:var(--panel);color:var(--ink);resize:vertical}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.row button{flex:1 1 auto}
+.primary{background:var(--sky);color:#0a2540;border-color:var(--sky);font-weight:700}
+#hist{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+#hist li{background:var(--panel);border:2px solid var(--line);border-radius:14px;padding:10px 12px}
+#hist .t{font-size:19px}
+#hist .m{font-size:13px;color:var(--soft);margin-top:2px}
+#hist .row button{min-height:44px;font-size:16px;flex:0 1 auto}
+.emptyhist{color:var(--soft);font-size:16px}
+#more{margin-top:18px}
+details{background:var(--panel);border:2px solid var(--line);border-radius:16px;padding:6px 14px;margin-top:26px}
+summary{font-size:20px;font-weight:700;padding:10px 0;cursor:pointer}
+label{display:block;font-size:16px;margin:14px 0 4px;color:var(--soft)}
+input[type=text],input[type=password],select{width:100%;font:inherit;font-size:16px;padding:12px;border-radius:12px;border:2px solid var(--line);background:var(--bg);color:var(--ink);min-height:48px}
+input[type=range]{width:100%;height:44px}
+.chk{display:flex;gap:10px;align-items:center;font-size:16px;color:var(--ink);margin-top:14px}
+.chk input{width:26px;height:26px}
+.note{font-size:14px;color:var(--soft);margin:6px 0 0}
+#keyinfo{font-size:15px;margin-top:8px;min-height:1.4em}
+footer{font-size:13px;color:var(--soft);text-align:center;margin-top:22px}
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Mój głos</h1>
+    <span class="ver" id="ver"></span>
+  </header>
+
+  <div class="modes" role="group" aria-label="Tryb pracy">
+    <button id="mAuto" type="button" aria-pressed="true">Automat<br><small>bez dotykania</small></button>
+    <button id="mBtn" type="button" aria-pressed="false">Przycisk<br><small>naciśnij i mów</small></button>
+  </div>
+  <p class="modehint" id="modehint"></p>
+
+  <section class="stage">
+    <button id="big" type="button" class="idle">Start</button>
+    <div id="status" aria-live="polite">Gotowe</div>
+    <div class="meter" id="meter"><i id="lvl"></i><b id="thr"></b></div>
+    <div id="diag" aria-live="polite"></div>
+  </section>
+
+  <div id="last" class="empty" aria-live="polite">Tu pojawi się to, co powiedziałem – dużymi literami, żeby rozmówca mógł też przeczytać.</div>
+
+  <!-- v0.1.3: pole do pisania i historia schowane pod "Więcej" - na wierzchu tylko to, co potrzebne w rozmowie -->
+  <details id="more">
+  <summary>Więcej</summary>
+  <section class="write">
+    <h2>Napisz i przeczytaj moim głosem</h2>
+    <textarea id="txt" placeholder="Wpisz albo popraw tekst…"></textarea>
+    <div class="row">
+      <button id="say" type="button" class="primary">Czytaj moim głosem</button>
+      <button id="clr" type="button">Wyczyść</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Ostatnie wypowiedzi</h2>
+    <ul id="hist"></ul>
+    <p class="emptyhist" id="histEmpty">Jeszcze nic.</p>
+  </section>
+  </details>
+
+  <details id="setup">
+    <summary>Ustawienia (Setup)</summary>
+
+    <label for="key">Klucz API ElevenLabs (wkleić tylko tutaj, na telefonie)</label>
+    <input id="key" type="password" autocomplete="off" spellcheck="false" placeholder="sk_…">
+    <div class="row">
+      <button id="keySave" type="button" class="primary">Zapisz klucz</button>
+      <button id="keyShow" type="button">Pokaż</button>
+      <button id="keyTest" type="button">Sprawdź</button>
+      <button id="keyDel" type="button">Usuń klucz</button>
+    </div>
+    <div id="keyinfo"></div>
+    <p class="note">Klucz zostaje tylko w tym telefonie, w tej przeglądarce. Najlepiej osobny klucz tylko do telefonu, z ograniczeniem do „Speech to Text” i „Text to Speech”.</p>
+
+    <label for="voice">ID głosu (Voice ID)</label>
+    <input id="voice" type="text" spellcheck="false">
+    <p class="note">C6R668YXkunkMjVLATEO = „Wes PVC Głos” (to samo co w programie na komputerze).</p>
+
+    <label for="lang">Język, w którym mówię</label>
+    <select id="lang">
+      <option value="pl">polski</option>
+      <option value="en">angielski</option>
+      <option value="">rozpoznaj sam</option>
+    </select>
+
+    <label for="tts">Model głosu</label>
+    <select id="tts">
+      <option value="eleven_v4">Eleven v4</option>
+      <option value="eleven_v3">Eleven v3</option>
+      <option value="eleven_multilingual_v2">Eleven Multilingual v2</option>
+    </select>
+
+    <label for="sil">Cisza kończąca wypowiedź: <b id="silV"></b> s</label>
+    <input id="sil" type="range" min="0.6" max="3" step="0.1">
+    <p class="note">Wydłużyć, jeśli program przerywa za wcześnie; skrócić, jeśli czeka za długo.</p>
+
+    <label for="sens">Czułość mikrofonu: <b id="sensV"></b></label>
+    <input id="sens" type="range" min="1" max="5" step="1">
+    <p class="note">Większa czułość – łapie cichszą mowę, ale też więcej hałasu z tła.</p>
+
+    <div class="chk"><input id="tag" type="checkbox"><label for="tag" style="margin:0;color:inherit">Spokojny ton narratora (wskazówka E)</label></div>
+    <div class="chk"><input id="wake" type="checkbox"><label for="wake" style="margin:0;color:inherit">Nie wygaszaj ekranu podczas słuchania</label></div>
+  </details>
+
+  <footer>11L – Głos Flow (telefon). Rozpoznawanie i głos: ElevenLabs.</footer>
+</main>
+
+<script>
+{
+const VERSION = "0.1.3";
+const API = "https://api.elevenlabs.io/v1";
+const TAG_E = "[soft, gentle, warm narration, calm]";
+const DEFAULTS = {voice:"C6R668YXkunkMjVLATEO", lang:"pl", tts:"eleven_v4", stt:"scribe_v2",
+                  sil:1.2, sens:3, tag:false, wake:true, mode:"auto"};
+const $ = id => document.getElementById(id);
+
+/* ---------- ustawienia (localStorage - tylko w tym telefonie) ---------- */
+function load(k, d){ try{ const v = localStorage.getItem(k); return v === null ? d : v; }catch(e){ return d; } }
+function save(k, v){ try{ localStorage.setItem(k, v); }catch(e){} }
+let S = Object.assign({}, DEFAULTS);
+try{ Object.assign(S, JSON.parse(load("gf_settings", "{}"))); }catch(e){}
+function saveS(){ save("gf_settings", JSON.stringify(S)); }
+let apiKey = load("gf_key", "");
+
+$("ver").textContent = "v" + VERSION;
+$("voice").value = S.voice; $("lang").value = S.lang; $("tts").value = S.tts;
+$("sil").value = S.sil; $("sens").value = S.sens; $("tag").checked = S.tag; $("wake").checked = S.wake;
+const showSil = () => $("silV").textContent = Number(S.sil).toFixed(1).replace(".", ",");
+const showSens = () => $("sensV").textContent = ["", "mała", "niższa", "średnia", "wyższa", "duża"][S.sens];
+showSil(); showSens();
+$("voice").onchange = e => { S.voice = e.target.value.trim() || DEFAULTS.voice; e.target.value = S.voice; saveS(); };
+$("lang").onchange  = e => { S.lang = e.target.value; saveS(); };
+$("tts").onchange   = e => { S.tts = e.target.value; saveS(); };
+$("sil").oninput    = e => { S.sil = Number(e.target.value); showSil(); saveS(); };
+$("sens").oninput   = e => { S.sens = Number(e.target.value); showSens(); saveS(); };
+$("tag").onchange   = e => { S.tag = e.target.checked; saveS(); };
+$("wake").onchange  = e => { S.wake = e.target.checked; saveS(); };
+
+function keyInfo(msg, cls){ const el = $("keyinfo"); el.textContent = msg; el.style.color = cls ? `var(--${cls})` : ""; }
+function refreshKeyInfo(){
+  keyInfo(apiKey ? "Klucz zapisany w tej przeglądarce (ukryty – pole celowo jest puste)." : "Brak klucza – proszę wkleić klucz i nacisnąć „Zapisz klucz”.", apiKey ? "ok" : "warn");
+  $("key").placeholder = apiKey ? "●●●●●● klucz zapisany (ukryty)" : "sk_…";
+}
+refreshKeyInfo();
+if (!apiKey) $("setup").open = true;
+$("keySave").onclick = () => {
+  const v = $("key").value.trim();
+  if (!v) { keyInfo("Pole jest puste.", "err"); return; }
+  apiKey = v; save("gf_key", v); $("key").value = ""; $("key").type = "password"; $("keyShow").textContent = "Pokaż";
+  refreshKeyInfo(); setStatus("Gotowe", "");
+};
+$("keyShow").onclick = () => { const k = $("key"); const show = k.type === "password"; k.type = show ? "text" : "password"; $("keyShow").textContent = show ? "Ukryj" : "Pokaż"; };
+$("keyDel").onclick = () => { apiKey = ""; try{ localStorage.removeItem("gf_key"); }catch(e){} refreshKeyInfo(); };
+$("keyTest").onclick = async () => {
+  if (!apiKey) { refreshKeyInfo(); return; }
+  keyInfo("Sprawdzam…");
+  try{
+    const r = await fetch(`${API}/voices/${encodeURIComponent(S.voice)}`, {headers:{"xi-api-key": apiKey}});
+    const body = await r.text();
+    if (r.ok) { let n = ""; try{ n = JSON.parse(body).name; }catch(e){} keyInfo(`Klucz działa. Głos: ${n || S.voice}`, "ok"); }
+    else if (/missing_permissions|permission/i.test(body)) keyInfo("Klucz jest przyjęty (ma ograniczone uprawnienia – to dobrze). Właściwa próba: powiedzieć coś.", "ok");
+    else keyInfo(errText(r.status, body), "err");
+  }catch(e){ keyInfo("Brak połączenia z ElevenLabs (internet?).", "err"); }
+};
+
+/* ---------- komunikaty ---------- */
+function errText(status, body){
+  const b = String(body || "");
+  if (status === 401 && /invalid_api_key|Invalid API key/i.test(b)) return "Zły klucz API – proszę sprawdzić w Ustawieniach.";
+  if (/missing_permissions/i.test(b)) return "Klucz nie ma uprawnienia do tej funkcji (Speech to Text / Text to Speech).";
+  if (/quota|credits|insufficient/i.test(b) || status === 402) return "Brak kredytów w ElevenLabs.";
+  if (status === 404 && /voice/i.test(b)) return "Nie znaleziono głosu – proszę sprawdzić ID głosu.";
+  if (status === 429) return "ElevenLabs jest zajęty – proszę spróbować za chwilę.";
+  let m = ""; try{ const j = JSON.parse(b); m = (j.detail && (j.detail.message || j.detail)) || ""; }catch(e){}
+  return `Błąd ElevenLabs ${status}${m ? ": " + String(m).slice(0, 120) : ""}`;
+}
+function setStatus(t, cls){ const s = $("status"); s.textContent = t; s.className = cls || ""; }
+
+/* ---------- ElevenLabs: mowa na tekst, tekst na mowę ---------- */
+async function speechToText(wavBlob, model){
+  const fd = new FormData();
+  fd.append("model_id", model);
+  if (S.lang) fd.append("language_code", S.lang);
+  fd.append("tag_audio_events", "false");
+  fd.append("file", wavBlob, "mowa.wav");
+  const r = await fetch(`${API}/speech-to-text`, {method:"POST", headers:{"xi-api-key": apiKey}, body: fd});
+  const body = await r.text();
+  if (!r.ok) {
+    if (model !== "scribe_v1" && /model/i.test(body) && r.status !== 401) return speechToText(wavBlob, "scribe_v1");
+    throw new Error(errText(r.status, body));
+  }
+  try{ return (JSON.parse(body).text || "").trim(); }catch(e){ return ""; }
+}
+async function textToSpeech(text){
+  const payload = {text, model_id: S.tts};
+  if (S.tag) payload.previous_text = TAG_E;   // wskazówka tonu - sama nie jest czytana (jak w V_Voice.py)
+  const r = await fetch(`${API}/text-to-speech/${encodeURIComponent(S.voice)}?output_format=mp3_44100_128`, {
+    method:"POST", headers:{"xi-api-key": apiKey, "Content-Type":"application/json", "Accept":"audio/mpeg"},
+    body: JSON.stringify(payload)
+  });
+  if (!r.ok) throw new Error(errText(r.status, await r.text()));
+  return URL.createObjectURL(await r.blob());
+}
+
+/* ---------- odtwarzanie ---------- */
+const player = new Audio();
+let audioBlocked = false;
+function playUrl(url){
+  // v0.1.2: odtwarzanie kończy się zawsze - po końcu nagrania, błędzie, zatrzymaniu,
+  // albo awaryjnie po (długość + 3 s), żeby program nigdy nie utknął na "Czytam moim głosem…".
+  return new Promise(res => {
+    let done = false, safety = null;
+    const finish = () => { if (done) return; done = true; clearTimeout(safety); player.onended = player.onerror = player.onpause = player.onloadedmetadata = null; res(); };
+    player.onended = player.onerror = player.onpause = finish;
+    player.onloadedmetadata = () => { if (isFinite(player.duration)) { clearTimeout(safety); safety = setTimeout(finish, (player.duration + 3) * 1000); } };
+    safety = setTimeout(finish, 120000);
+    player.src = url;
+    audioBlocked = false;
+    player.play().catch(() => { audioBlocked = true; finish(); });
+  });
+}
+// v0.1.2: odblokowanie dźwięku przy dotknięciu - OSOBNYM, cichym odtwarzaczem.
+// W 0.1.0/0.1.1 robił to ten sam odtwarzacz co głos PVC, bez nagrania w środku:
+// jego "zawieszone" polecenie odtworzenia wykonywało się dopiero, gdy przyszedł głos PVC,
+// i od razu go zatrzymywało - stąd cisza i wiszące "Czytam moim głosem…".
+function unlockAudio(){
+  try{
+    const a = new Audio(URL.createObjectURL(encodeWav(new Float32Array(1600), 16000)));
+    a.volume = 0;
+    a.play().catch(() => {});
+  }catch(e){}
+}
+
+/* ---------- historia ---------- */
+const hist = [];   // {text, url, time}
+function renderHist(){
+  $("histEmpty").hidden = hist.length > 0;
+  const ul = $("hist"); ul.textContent = "";
+  hist.slice().reverse().forEach(h => {
+    const li = document.createElement("li");
+    const t = document.createElement("div"); t.className = "t"; t.textContent = h.text;
+    const m = document.createElement("div"); m.className = "m"; m.textContent = h.time;
+    const row = document.createElement("div"); row.className = "row";
+    const b1 = document.createElement("button"); b1.type = "button"; b1.textContent = "▶ Jeszcze raz";
+    b1.onclick = () => { if (h.url && !busy) { pauseListening(); playUrl(h.url).then(resumeListening); } };
+    b1.disabled = !h.url;
+    const b2 = document.createElement("button"); b2.type = "button"; b2.textContent = "Popraw";
+    b2.onclick = () => { $("txt").value = h.text; $("txt").focus(); $("txt").scrollIntoView({block:"center"}); };
+    row.append(b1, b2); li.append(t, m, row); ul.append(li);
+  });
+}
+function showLast(text){ const el = $("last"); el.textContent = text; el.classList.remove("empty"); }
+function nowTime(){ const d = new Date(); return d.toLocaleTimeString("pl-PL", {hour:"2-digit", minute:"2-digit", second:"2-digit"}); }
+
+/* ---------- jedna wypowiedź: tekst -> mój głos ---------- */
+let busy = false;
+async function speakText(text, fromMic){
+  const item = {text, url:null, time: nowTime() + (fromMic ? "" : " (wpisane)")};
+  hist.push(item); while (hist.length > 2) { const old = hist.shift(); if (old.url) URL.revokeObjectURL(old.url); }   // v0.1.3: tylko 2 ostatnie
+  showLast(text); renderHist();
+  setStatus("Czytam moim głosem…", "ok");
+  item.url = await textToSpeech(text);
+  renderHist();
+  await playUrl(item.url);
+  if (audioBlocked) throw new Error("Przeglądarka zablokowała dźwięk – proszę nacisnąć „▶ Jeszcze raz” poniżej.");
+}
+async function processRecording(samples, rate){
+  busy = true; updateBig();
+  try{
+    if (!apiKey) throw new Error("Brak klucza API – Ustawienia na dole.");
+    setStatus("Zamieniam na tekst…", "warn");
+    const text = await speechToText(encodeWav(samples, rate), S.stt);
+    if (!text) { setStatus("Nic nie zrozumiałem – proszę powtórzyć.", "warn"); return; }
+    await speakText(text, true);
+    setStatus(mode === "auto" && sessionOn ? "Słucham…" : "Gotowe", "");
+  }catch(e){
+    setStatus(e.message && !/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? e.message : "Brak połączenia z internetem / ElevenLabs.", "err");
+  }finally{
+    busy = false; updateBig();
+    if (mode === "auto" && sessionOn) setTimeout(resumeListening, 350);
+  }
+}
+$("say").onclick = async () => {
+  const text = $("txt").value.trim();
+  if (!text || busy) return;
+  if (!apiKey) { setStatus("Brak klucza API – Ustawienia na dole.", "err"); $("setup").open = true; return; }
+  busy = true; updateBig(); pauseListening();
+  try{ await speakText(text, false); setStatus("Gotowe", ""); }
+  catch(e){ setStatus(/Failed to fetch|NetworkError|Load failed/i.test(e.message) ? "Brak połączenia z internetem / ElevenLabs." : e.message, "err"); }
+  finally{ busy = false; updateBig(); resumeListening(); }
+};
+$("clr").onclick = () => { $("txt").value = ""; };
+
+/* ---------- mikrofon, wykrywanie mowy, zapis WAV ---------- */
+let mode = S.mode === "button" ? "button" : "auto";
+let sessionOn = false;   // automat włączony / przycisk: trwa nagrywanie
+let stream = null, actx = null, srcNode = null, proc = null;
+let phase = "off";       // off | calib | listen | speech | paused
+let noise = 0, calibFrames = 0, calibSum = 0;
+let chunks = [], preroll = [], loudRun = 0, silentMs = 0, speechMs = 0;
+let wakeLock = null;
+// v0.1.1: diagnostyka - czy dźwięk z mikrofonu w ogóle dociera do programu
+let micLabel = "", frames = 0, lastDiag = 0, lastUse = 0;
+function diag(t){ $("diag").textContent = t; }
+
+async function openMic(){
+  lastUse = Date.now();
+  if (stream) return;
+  // v0.1.1: dotąd, gdy przeglądarka czekała na zgodę na mikrofon, na ekranie nic się nie
+  // zmieniało ("brak reakcji"). Teraz od razu widać, na co program czeka.
+  setStatus("Łączę z mikrofonem…", "warn");
+  const waitTimer = setTimeout(() => setStatus("Przeglądarka czeka na zgodę na mikrofon – proszę spojrzeć na okienko u góry ekranu albo na ikonkę mikrofonu w pasku adresu.", "warn"), 2500);
+  try{
+    stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true, channelCount:1}});
+  } finally { clearTimeout(waitTimer); }
+  const tr = stream.getAudioTracks()[0];
+  micLabel = (tr && tr.label) || "mikrofon";
+  actx = new (window.AudioContext || window.webkitAudioContext)();
+  // nie czekamy w nieskończoność na wznowienie dźwięku (w 0.1.0 to mogło zawiesić przycisk)
+  if (actx.state === "suspended") await Promise.race([actx.resume(), new Promise(r => setTimeout(r, 1000))]);
+  srcNode = actx.createMediaStreamSource(stream);
+  proc = actx.createScriptProcessor(4096, 1, 1);
+  proc.onaudioprocess = e => onFrame(new Float32Array(e.inputBuffer.getChannelData(0)));
+  srcNode.connect(proc); proc.connect(actx.destination);   // wyjście to cisza - połączenie potrzebne, żeby Chrome w ogóle podawał dźwięk
+  frames = 0;
+  diag(`Mikrofon: ${micLabel} – czekam na dźwięk…`);
+  setTimeout(() => {
+    if (stream && frames === 0) {
+      diag(`Mikrofon: ${micLabel} – dźwięk NIE dociera do programu (stan: ${actx ? actx.state : "?"}).`);
+      setStatus("Dźwięk z mikrofonu nie dociera – proszę przysłać zrzut tego ekranu.", "err");
+    }
+  }, 2500);
+}
+function closeMic(){
+  try{ proc && proc.disconnect(); srcNode && srcNode.disconnect(); }catch(e){}
+  try{ stream && stream.getTracks().forEach(t => t.stop()); }catch(e){}
+  try{ actx && actx.close(); }catch(e){}
+  stream = actx = srcNode = proc = null; phase = "off"; $("lvl").style.width = "0"; $("thr").style.display = "none";
+  diag("");
+}
+// v0.1.1: mikrofon zostaje otwarty między naciśnięciami (żeby przeglądarka nie pytała
+// o zgodę za każdym razem); zamykamy go, gdy strona jest schowana (zminimalizowana / inna karta).
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "hidden" && !busy) { sessionOn = false; closeMic(); updateBig(); setStatus("Gotowe", ""); } });
+// v0.1.3: bez zamykania po 5 minutach - mikrofon zostaje otwarty, dopóki okno programu jest otwarte
+// (strona otwarta z pliku na komputerze pytałaby inaczej o zgodę za każdym razem).
+function rms(buf){ let s = 0; for (let i = 0; i < buf.length; i++) s += buf[i] * buf[i]; return Math.sqrt(s / buf.length); }
+function threshold(){
+  // czułość 1..5: mniejszy mnożnik = łapie cichszą mowę.
+  // v0.1.1: górny limit - gdyby ktoś mówił w trakcie mierzenia tła, próg nie może
+  // wyskoczyć tak wysoko, że program już nigdy nie usłyszy mowy.
+  const mult = [0, 5, 4, 3, 2.3, 1.8][S.sens];
+  return Math.max(Math.min(noise * mult, 0.06), [0, 0.03, 0.022, 0.015, 0.011, 0.008][S.sens]);
+}
+function onFrame(buf){
+  const level = rms(buf);
+  const frameMs = buf.length / actx.sampleRate * 1000;
+  frames++;
+  $("lvl").style.width = Math.min(100, level * 700) + "%";
+  $("meter").classList.toggle("speech", phase === "speech");
+  const showThr = mode === "auto" && (phase === "listen" || phase === "speech");
+  $("thr").style.display = showThr ? "block" : "none";
+  if (showThr) $("thr").style.left = Math.min(99, threshold() * 700) + "%";
+  const now = Date.now();
+  if (now - lastDiag > 500) { lastDiag = now; diag(`Mikrofon: ${micLabel} – dźwięk dociera (poziom ${Math.round(Math.min(100, level * 700))}%)`); }
+  if (phase === "calib") {
+    calibSum += level; calibFrames++;
+    if (calibFrames * frameMs >= 900) { noise = calibSum / calibFrames; phase = "listen"; setStatus("Słucham… proszę mówić", ""); }
+    return;
+  }
+  if (phase === "listen") {
+    preroll.push(buf); if (preroll.length > 5) preroll.shift();   // ok. 0,4 s przed początkiem mowy
+    if (level > threshold()) { if (++loudRun >= 2) { phase = "speech"; chunks = preroll.slice(); preroll = []; silentMs = 0; speechMs = 0; setStatus("Mówię…", "warn"); } }
+    else loudRun = 0;
+    return;
+  }
+  if (phase === "speech") {
+    chunks.push(buf); speechMs += frameMs;
+    if (mode === "button") { if (speechMs > 120000) finishSpeech(); return; }   // przycisk: koniec po naciśnięciu "Koniec"
+    if (level < threshold() * 0.75) silentMs += frameMs; else silentMs = 0;
+    if (silentMs >= S.sil * 1000 || speechMs > 60000) finishSpeech();
+  }
+}
+function finishSpeech(){
+  const parts = chunks; chunks = []; loudRun = 0;
+  const total = parts.reduce((n, p) => n + p.length, 0);
+  const durMs = total / actx.sampleRate * 1000;
+  phase = "paused";
+  if (durMs < 500) { if (mode === "auto" && sessionOn) { phase = "listen"; setStatus("Słucham…", ""); } else { setStatus("Za krótko – proszę mówić dłużej.", "warn"); } return; }
+  const all = new Float32Array(total); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+  processRecording(all, actx.sampleRate);
+}
+function pauseListening(){ if (phase === "listen" || phase === "calib") phase = "paused"; }
+function resumeListening(){
+  if (mode === "auto" && sessionOn && stream && !busy) { preroll = []; loudRun = 0; phase = "listen"; setStatus("Słucham…", ""); }
+}
+function encodeWav(samples, rate){
+  // przeliczenie na 16 kHz, 16 bit, mono - mały plik, w pełni wystarczy do rozpoznawania mowy
+  const target = 16000, ratio = rate / target, n = Math.floor(samples.length / ratio);
+  const pcm = new Int16Array(n);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * ratio), b = Math.min(samples.length, Math.floor((i + 1) * ratio));
+    let s = 0; for (let j = a; j < b; j++) s += samples[j];
+    const v = Math.max(-1, Math.min(1, s / Math.max(1, b - a)));
+    pcm[i] = v < 0 ? v * 0x8000 : v * 0x7fff;
+  }
+  const buf = new ArrayBuffer(44 + pcm.length * 2), dv = new DataView(buf);
+  const w = (off, str) => { for (let i = 0; i < str.length; i++) dv.setUint8(off + i, str.charCodeAt(i)); };
+  w(0, "RIFF"); dv.setUint32(4, 36 + pcm.length * 2, true); w(8, "WAVE"); w(12, "fmt ");
+  dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, target, true); dv.setUint32(28, target * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  w(36, "data"); dv.setUint32(40, pcm.length * 2, true);
+  new Int16Array(buf, 44).set(pcm);
+  return new Blob([buf], {type:"audio/wav"});
+}
+async function keepAwake(on){
+  try{
+    if (on && S.wake && "wakeLock" in navigator) wakeLock = await navigator.wakeLock.request("screen");
+    else if (!on && wakeLock) { await wakeLock.release(); wakeLock = null; }
+  }catch(e){}
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && sessionOn && mode === "auto") keepAwake(true); });
+
+/* ---------- duży przycisk i tryby ---------- */
+function updateBig(){
+  const b = $("big");
+  if (mode === "auto") { b.textContent = sessionOn ? "Stop" : "Start"; b.className = sessionOn ? "on" : "idle"; }
+  else { b.textContent = sessionOn ? "Koniec" : "Mów"; b.className = sessionOn ? "on" : ""; }
+  b.disabled = busy && !(mode === "auto" && sessionOn);
+  $("mAuto").setAttribute("aria-pressed", mode === "auto");
+  $("mBtn").setAttribute("aria-pressed", mode === "button");
+  $("mAuto").disabled = $("mBtn").disabled = sessionOn || busy;
+  $("modehint").textContent = mode === "auto"
+    ? "Jedno naciśnięcie Start – potem tylko mówić. Po chwili ciszy telefon sam odpowie moim głosem."
+    : "Nacisnąć „Mów”, powiedzieć, nacisnąć „Koniec”.";
+}
+function setMode(m){ if (sessionOn || busy) return; mode = m; S.mode = m; saveS(); updateBig(); setStatus("Gotowe", ""); }
+$("mAuto").onclick = () => setMode("auto");
+$("mBtn").onclick = () => setMode("button");
+
+let opening = false;   // v0.1.1: drugie naciśnięcie w trakcie łączenia z mikrofonem nie może zacząć wszystkiego od nowa
+$("big").onclick = async () => {
+  if (opening) return;
+  opening = true;
+  try{ await bigClick(); } finally { opening = false; }
+};
+async function bigClick(){
+  if (!apiKey) { setStatus("Brak klucza API – Ustawienia na dole.", "err"); $("setup").open = true; $("setup").scrollIntoView({behavior:"smooth"}); return; }
+  if (!window.isSecureContext || !navigator.mediaDevices) { setStatus("Mikrofon działa tylko na stronie https://", "err"); return; }
+  unlockAudio();   // odblokowanie dźwięku po dotknięciu (Android) - patrz unlockAudio
+  if (mode === "auto") {
+    if (!sessionOn) {
+      try{ await openMic(); }catch(e){ setStatus("Brak dostępu do mikrofonu – proszę zezwolić w przeglądarce.", "err"); return; }
+      sessionOn = true; calibFrames = 0; calibSum = 0; phase = "calib";
+      setStatus("Chwila ciszy – mierzę tło…", "warn"); keepAwake(true);
+    } else {
+      sessionOn = false; phase = "paused"; $("thr").style.display = "none"; keepAwake(false); lastUse = Date.now();
+      if (!busy) setStatus("Zatrzymane", "");
+    }
+  } else {
+    if (!sessionOn) {
+      try{ await openMic(); }catch(e){ setStatus("Brak dostępu do mikrofonu – proszę zezwolić w przeglądarce.", "err"); return; }
+      sessionOn = true; chunks = []; speechMs = 0; phase = "speech"; setStatus("Nagrywam… proszę mówić", "warn");
+    } else {
+      sessionOn = false; lastUse = Date.now();
+      if (phase === "speech" && actx) { const rate = actx.sampleRate; const parts = chunks; chunks = [];
+        const total = parts.reduce((n, p) => n + p.length, 0);
+        const all = new Float32Array(total); let o = 0; for (const p of parts) { all.set(p, o); o += p.length; }
+        phase = "paused";
+        if (total / rate < 0.5) { setStatus(frames === 0 ? "Dźwięk z mikrofonu nie dociera – proszę przysłać zrzut tego ekranu." : "Za krótko – proszę mówić dłużej.", frames === 0 ? "err" : "warn"); }
+        else processRecording(all, rate);
+      } else phase = "paused";
+    }
+  }
+  updateBig();
+}
+
+updateBig();
+renderHist();
+setStatus(apiKey ? "Gotowe" : "Najpierw klucz API – Ustawienia na dole.", apiKey ? "" : "warn");
+
+/* dla testów (konsola przeglądarki) */
+window.__gf = {encodeWav, threshold, get phase(){ return phase; }};
+}
+</script>
+</body>
+</html>
